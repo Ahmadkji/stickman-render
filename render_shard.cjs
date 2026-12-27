@@ -5,7 +5,7 @@
 const fs = require("fs"), path = require("path"), { spawn } = require("child_process");
 const { chromium } = require("playwright-core");
 const FF = process.env.FFMPEG || require("ffmpeg-static");
-const CHROME = process.env.CHROME || "/usr/bin/google-chrome";
+const CHROME = process.env.CHROME || "/usr/bin/google-chrome"; // "bundled" = Playwright's own Chromium
 const [shard, shards] = [+process.argv[2], +process.argv[3]];
 const JOB = path.resolve(process.argv[4] || "job"), OUT = path.resolve(process.argv[5] || "out");
 const FPS = 30, W = 1080, H = 1920;
@@ -18,7 +18,7 @@ const seg = path.join(OUT, `seg-${String(shard).padStart(3, "0")}.mp4`);
 (async () => {
   const S = Date.now();
   if (a >= b) { console.log(`shard ${shard}: no frames`); return; }
-  const browser = await chromium.launch({ executablePath: CHROME, args: ["--allow-file-access-from-files", "--force-color-profile=srgb"] });
+  const browser = await chromium.launch({ ...(CHROME === "bundled" ? {} : { executablePath: CHROME }), args: ["--allow-file-access-from-files", "--force-color-profile=srgb"] });
   const page = await browser.newPage({ viewport: { width: W, height: H } });
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));

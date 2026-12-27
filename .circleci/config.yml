@@ -1,0 +1,49 @@
+version: 2.1
+# Same split as .github/workflows/render.yml: `parallelism` copies of render each take a slice
+# of the frames; join concatenates them (no re-encode), adds job/mix.flac and stores the MP4.
+# The Playwright image has Node 22 and the Chromium build that matches playwright-core 1.49.1.
+executors:
+  pw:
+    docker:
+      - image: mcr.microsoft.com/playwright:v1.49.1-noble
+    resource_class: medium
+jobs:
+  render:
+    executor: pw
+    parallelism: 12
+    steps:
+      - checkout
+      - run: npm ci --no-audit --no-fund
+      - run:
+          name: Render slice
+          command: CHROME=bundled node render_shard.cjs "$CIRCLE_NODE_INDEX" "$CIRCLE_NODE_TOTAL" job segs
+      - persist_to_workspace:
+          root: .
+          paths: [segs]
+  join:
+    executor: pw
+    steps:
+      - checkout
+      - run: npm ci --no-audit --no-fund
+      - attach_workspace:
+          at: .
+      - run:
+          name: Join slices, add audio
+          command: |
+            FF=$(node -p 'require("ffmpeg-static")')
+            TOTAL=$(node -p 'require("./job/timeline.json").total')
+            mkdir -p final
+            ls segs/seg-*.mp4 | sort | sed "s#^#file '$PWD/#; s#\$#'#" > list.txt
+            "$FF" -v error -y -f concat -safe 0 -i list.txt -c copy silent.mp4
+            "$FF" -v error -y -i silent.mp4 -i job/mix.flac \
+              -filter_complex "[1:a]loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,aformat=channel_layouts=stereo[a]" \
+              -map 0:v -map "[a]" -t "$TOTAL" -c:v copy -c:a aac -b:a 192k -movflags +faststart final/video.mp4
+            "$FF" -v error -y -ss 1.2 -i final/video.mp4 -frames:v 1 -q:v 2 final/cover.jpg
+      - store_artifacts:
+          path: final
+workflows:
+  render:
+    jobs:
+      - render
+      - join:
+          requires: [render]
