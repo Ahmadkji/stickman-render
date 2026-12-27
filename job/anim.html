@@ -1,0 +1,571 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face{font-family:Inter;src:url(assets/Inter.ttf);font-weight:100 900}
+@font-face{font-family:Lilita;src:url(assets/LilitaOne.ttf)}
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:1080px;height:1920px;overflow:hidden;background:#000;font-family:Inter;color:#f3f0eb}
+#stage{position:absolute;left:0;top:0}
+</style>
+<svg id="stage" width="1080" height="1920" viewBox="0 0 1080 1920"></svg>
+
+<script>
+/* ======================================================================
+   "How mind maps help you study" - one continuous room, a camera that never parks,
+   three depth layers (wall 0.6, room 1, foreground 1.6), a push into the head.
+   Everything is a function of the global time t, anchored to narration words.
+   ====================================================================== */
+const $=s=>document.querySelector(s);
+const clamp=(x,a=0,b=1)=>Math.max(a,Math.min(b,x));
+const seg=(u,a,b)=>clamp((u-a)/(b-a));
+const out=p=>1-Math.pow(1-p,3), io=p=>p<.5?4*p*p*p:1-Math.pow(-2*p+2,3)/2;
+const back=p=>p<=0?0:p>=1?1:1+2.7*Math.pow(p-1,3)+1.7*Math.pow(p-1,2);
+const lerp=(a,b,p)=>a+(b-a)*p;
+const hash=i=>{const x=Math.sin(i*127.1+311.7)*43758.5453; return x-Math.floor(x)};
+const C=window.CFG, VO=C.vo, S=C.scenes;
+const Y='#f98a1c', INK='#f3f0eb', GREY='#5b534b', DIM='#a9a196', RED='#e5484d', OK='#21a366', CARD='#231d19',
+  BLUE='#4d7fd0', PURPLE='#8e5bd8', PAPER='#f6f0e1', PEN='#2a211b', PINK='#f28db2', PLUM='#34183f', CHAIR='#4d4a48', DESK='#74706c', FL=1330;
+let T=0;
+
+/* ---------- word anchors (absolute seconds) ---------- */
+const norm=w=>w.toLowerCase().replace(/[^a-z0-9-]/g,'');
+const W=(id,w,n=1)=>{const v=VO[id]; let k=0; for(const x of v.w) if(norm(x[0])===w&&++k===n) return v.t+x[3]; throw new Error('no word '+w+' in '+id)};
+const S0=id=>VO[id].t, S1=id=>VO[id].t+VO[id].d;
+
+/* ---------- svg helpers ---------- */
+const g=(x,y,s,inner,r=0,op=1)=>op<=0||s<=0?'':`<g transform="translate(${x} ${y}) rotate(${r}) scale(${s})" opacity="${op}">${inner}</g>`;
+const path=(d,w,c=INK,extra='')=>`<path d="${d}" fill="none" stroke="${c}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" ${extra}/>`;
+const txt=(x,y,t,size,fill=INK,w=850,extra='',fam='Inter')=>`<text x="${x}" y="${y}" text-anchor="middle" font-family="${fam}" font-weight="${w}" font-size="${size}" fill="${fill}" ${extra}>${t}</text>`;
+const lil=(x,y,t,size,fill=PEN,extra='')=>txt(x,y,t,size,fill,400,extra,'Lilita');
+const rect=(x,y,w,h,r,fill,extra='')=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" fill="${fill}" ${extra}/>`;
+const circ=(x,y,r,fill,extra='')=>r<=0?'':`<circle cx="${x}" cy="${y}" r="${r}" fill="${fill}" ${extra}/>`;
+const tickMark=(x,y,s,c='#fff',w=12)=>s<=0?'':g(x,y,s,path('M-20 2L-6 17L22-16',w,c));
+const crossMark=(x,y,s,c=RED,w=12)=>s<=0?'':g(x,y,s,path('M-18-18L18 18M18-18L-18 18',w,c));
+const drawn=(d,w,c,p,len=1000,extra='')=>p<=0?'':path(d,w,c,`stroke-dasharray="${len}" stroke-dashoffset="${len*(1-clamp(p))}" pathLength="${len}" ${extra}`);
+const hex=c=>[1,3,5].map(i=>parseInt(c.slice(i,i+2),16));
+const mixc=(a,b,k)=>{const A=hex(a),B=hex(b); return '#'+A.map((v,i)=>Math.round(lerp(v,B[i],clamp(k))).toString(16).padStart(2,'0')).join('')};
+const logo=(x,y,s)=>C.logo.replace('<svg ',`<svg x="${x}" y="${y}" width="${s}" height="${s}" `);
+const qb=(a,c,b,k)=>[(1-k)*(1-k)*a[0]+2*(1-k)*k*c[0]+k*k*b[0],(1-k)*(1-k)*a[1]+2*(1-k)*k*c[1]+k*k*b[1]];
+
+/* ---------- the stickman the user picked: white, orange headband, no face ---------- */
+function ik(ax,ay,bx,by,a,b,s){
+  const dx=bx-ax, dy=by-ay, d=clamp(Math.hypot(dx,dy),Math.abs(a-b)+1,a+b-.1), m=Math.atan2(dy,dx);
+  const al=Math.acos(clamp((a*a+d*d-b*b)/(2*a*d),-1,1)), jx=ax+a*Math.cos(m+s*al), jy=ay+a*Math.sin(m+s*al);
+  const k=Math.hypot(bx-jx,by-jy)||1; return [jx,jy,jx+(bx-jx)/k*b,jy+(by-jy)/k*b];
+}
+const STAND={hx:0,hy:-198,nx:5,ny:-352,cx:12,cy:-425,a:[36,-205],b:[-4,-205],f:[24,0],g:[-20,0]};
+const pose=o=>Object.assign({},STAND,o);
+const mix=(p,q,k)=>{const o={}; for(const n in p) o[n]=Array.isArray(p[n])?[lerp(p[n][0],q[n][0],k),lerp(p[n][1],q[n][1],k)]:lerp(p[n],q[n],k); return o};
+const SEATED=pose({hx:-20,hy:-140,nx:2,ny:-292,cx:22,cy:-360,a:[104,-208],b:[88,-196],f:[86,0],g:[60,0]});
+const SLUMP=pose({hx:-20,hy:-140,nx:62,ny:-250,cx:128,cy:-262,a:[150,-200],b:[140,-196],f:[86,0],g:[60,0]});
+const walkLegs=(ph,P)=>{const s=Math.sin(ph), c=Math.cos(ph), b=Math.abs(c)*9;
+  return Object.assign({},P,{hy:P.hy-b,ny:P.ny-b,cy:P.cy-b,f:[s*66,-Math.max(0,c)*34],g:[-s*66,-Math.max(0,-c)*34],b:[18+s*56,-214]})};
+function card(u,list){ let m='', at=-9; for(const [t,v] of list) if(u>=t){ m=v; at=t } return [m,u-at]; }
+function headBand(x,y,tilt,[mood,since],lean,inner,bandOp){
+  const k=out(clamp(since/.35)), lift=(mood==='ok'?-22:mood==='?'||mood==='no'?24:0)*k, f=Math.sin(T*7)*5+lean;
+  const sym={'?':txt(0,24,'?',66,Y,900), '...':[-22,0,22].map(d=>circ(d,4,7,INK)).join(''), 'ok':tickMark(0,4,1.15,OK,14), 'no':crossMark(0,4,1.05,RED,14),
+    '!':txt(0,26,'!',70,RED,900), 'z':txt(-14,10+Math.sin(T*3)*4,'z',44,DIM,900)+txt(18,-22+Math.sin(T*3+1)*4,'z',58,DIM,900)}[mood]||'';
+  const band=bandOp<=0?'':`<g opacity="${bandOp}">`+path(`M-44-17Q-68 ${-30+lift*.6+f} -96 ${-24+lift+f}`,10,Y)+path(`M-44-15Q-66 ${-8+lift*.6-f} -88 ${8+lift-f}`,10,Y)+
+    path('M-43-18Q4-26 45-9',14,Y,'stroke-linecap="butt"')+circ(-44,-16,9,Y)+`</g>`;
+  return `<g transform="translate(${x} ${y}) rotate(${tilt})">`+circ(0,0,46,INK)+(inner||'')+band+`</g>`+(bandOp>0?g(x,y-92,back(clamp(since/.3)),sym):'');
+}
+/* returns svg; opt.item draws a prop in the front hand, opt.inner draws inside the head */
+function figure(p,x,floor,s,hd,opt={}){
+  const limb=(sx,sy,to,a,b,dir,foot)=>{const j=ik(sx,sy,to[0],to[1],a,b,dir);
+    return [path(`M${sx} ${sy}L${j[0]} ${j[1]}L${j[2]} ${j[3]}${foot?'l26 0':''}`,15,INK),j]};
+  const sx=lerp(p.hx,p.nx,.9), sy=lerp(p.hy,p.ny,.9), tilt=Math.atan2(p.cx-p.nx,p.ny-p.cy)*25/Math.PI;
+  const [fa,j]=limb(sx,sy,p.a,86,82,1,false);
+  let item='';
+  if(opt.item){ const ang=Math.atan2(j[3]-j[1],j[2]-j[0])*180/Math.PI;
+    item=g(j[2],j[3],1,opt.item==='marker'?rect(-8,-14,62,28,9,Y)+rect(48,-10,22,20,5,PEN)+rect(-14,-14,14,28,5,'#d8d2c6')
+      :opt.item==='ball'?ballShape(1.1):opt.item==='phone'?rect(-10,-60,70,120,12,'#141414',`stroke="${INK}" stroke-width="5"`):'',ang) }
+  return `<g transform="translate(${x} ${floor-8*s}) scale(${s})">`+
+    limb(p.hx,p.hy,p.g,104,104,-1,true)[0]+limb(sx,sy,p.b,86,82,1,false)[0]+
+    path(`M${p.hx} ${p.hy}L${p.nx} ${p.ny}L${p.cx} ${p.cy+40}`,19,INK)+
+    limb(p.hx,p.hy,p.f,104,104,-1,true)[0]+fa+item+
+    headBand(p.cx,p.cy,tilt,hd,(p.f[0]-p.g[0])*.03,opt.inner,opt.bandOp??1)+`</g>`;
+}
+const ballShape=s=>g(0,0,s,`<path d="M-24-6L-14-24L6-26L22-14L26 6L14 24L-8 26L-24 12Z" fill="${PAPER}" stroke="${PEN}" stroke-width="4" stroke-linejoin="round"/>`+path('M-14-10L4-2L14-14M-10 12L6 4L12 18',3,'#b8b0a2'));
+
+/* ---------- places ---------- */
+const SS=1.45, DESK_Y=FL-281, DX=300;                      // seated stickman scale, desk top, stool x
+const SHEET={x:1200,y:400,w:1100,h:730};                    // the big paper on the easel
+const N={c:[1750,765], nuc:[1450,570], mit:[2060,570], mem:[1450,965], rib:[2060,965]};
+const LINKC=[2110,650];                                     // control point of the nucleus -> ribosomes link
+const PH={x:2650,y:280,w:500,h:1030};                       // giant phone
+const STACK={x:640};                                        // the 12-page stack on the desk
+const BIN={x:2390};
+
+/* ---------- daylight: 0 night, 1 morning ---------- */
+let DL=0;
+function daylight(t){
+  const m1=W('n01','morning'), n1=W('n04','tonight'), m2=W('n12','morning');
+  if(t<m1-.1) return 0; if(t<n1-.1) return io(seg(t,m1-.1,m1+.4));
+  if(t<m2-.1) return 1-io(seg(t,n1-.1,n1+.5)); return io(seg(t,m2-.1,m2+.4));
+}
+
+/* ======================= camera ======================= */
+const COMPS=[], SHAKES=[];
+function comp(t,x,y,z,r,o={}){const sg=COMPS.length%2?1:-1; COMPS.push(Object.assign({t,x,y,z,r:0,din:-1,vx:sg*55/z,vy:0,vz:.025,vr:0},o))}
+function target(c,t){ const dt=t-c.t;
+  if(c.f){ const q=c.f(t); return {x:q.x,y:q.y,z:(q.z??c.z)*Math.exp(c.vz*dt),r:c.r+c.vr*dt} }
+  return {x:c.x+c.vx*dt,y:c.y+c.vy*dt,z:c.z*Math.exp(c.vz*dt),r:c.r+c.vr*dt} }
+function cam(t){
+  let i=0; while(i<COMPS.length-1&&t>=COMPS[i+1].t) i++;
+  const c=COMPS[i], tg=target(c,t); tg.r=0; if(i===0||c.din<=0) return tg;
+  const k=(t-c.t)/c.din; if(k>=1) return tg;
+  const pv=target(COMPS[i-1],c.t), e=.5-.5*Math.cos(Math.PI*clamp(k));
+  const z=Math.exp(lerp(Math.log(pv.z),Math.log(tg.z),e));
+  const wz=Math.abs(tg.z/pv.z-1)>.25?(1/z-1/pv.z)/(1/tg.z-1/pv.z):e;    // zoom about the target, not a straight pan
+  return {x:lerp(pv.x,tg.x,wz),y:lerp(pv.y,tg.y,wz),z,r:0};
+}
+function handheld(t){
+  let x=1.2*Math.sin(1.1*t)+.7*Math.sin(2.3*t+1.3), y=1*Math.sin(.9*t+2)+.7*Math.sin(2.7*t+.2),
+      r=1.5*Math.sin(.33*t+.5)+.06*Math.sin(1.9*t+1);                       // a slow horizon drift, never a see-saw
+  for(const [t0,a] of SHAKES) if(t>=t0&&t<t0+.6){ const d=t-t0, e=a*Math.exp(-d*8);
+    x+=e*Math.sin(d*61); y+=e*Math.sin(d*53+1) }
+  return {x,y,r};
+}
+const ANC={x:1200,y:800};
+function layerTf(p,c,h){ const z=Math.pow(c.z,p), x=ANC.x+(c.x-ANC.x)*p, y=ANC.y+(c.y-ANC.y)*p;
+  return `translate(${540+h.x} ${960+h.y}) rotate(${c.r+h.r}) scale(${z}) translate(${-x} ${-y})` }
+
+/* ======================= the stickman's day ======================= */
+function stationX(t,keys){ if(t<=keys[0][0]) return [keys[0][1],0];
+  for(let i=1;i<keys.length;i++) if(t<keys[i][0]){ const k=seg(t,keys[i-1][0],keys[i][0]), e=io(k);
+    const v=(keys[i][1]-keys[i-1][1])/Math.max(.01,keys[i][0]-keys[i-1][0]); return [lerp(keys[i-1][1],keys[i][1],e),Math.abs(v)*(k>0&&k<1?1:0)] }
+  return [keys[keys.length-1][1],0]; }
+let XK=null, MOODS=null;
+const aim=(st,wx,wy)=>[(wx-st.x)/SS,(wy-(FL-8*SS))/SS];      // world point -> arm target in figure space
+function stick(t){
+  const tStand=W('n04','tonight')+.1, bob=Math.sin(t*4)*6;
+  if(t<tStand+.35){                                           // at the desk
+    const st={x:DX,s:SS,seated:true}; let P;
+    const tSl=W('n01','cell')+.55, tWake=W('n01','morning');
+    if(t<tSl){ const [ax,ay]=aim(st,470+14*Math.sin(t*23),DESK_Y-14+7*Math.sin(t*31)); P=Object.assign({},SEATED,{cy:-360+bob*.5,a:[ax,ay]}) }
+    else if(t<tWake){ P=mix(SEATED,Object.assign({},SLUMP,{cy:-262+Math.sin(t*2.5)*4}),io(seg(t,tSl,tSl+.4))) }
+    else { const jolt=1-seg(t,tWake+.12,tWake+.45);
+      P=mix(Object.assign({},SEATED,{cy:-360+bob}),pose(Object.assign({},SEATED,{a:[70,-430],b:[-40,-420],cy:-385})),jolt*seg(t,tWake,tWake+.1));
+      if(t>W('n01','remember')&&t<S0('n03')) P=Object.assign({},P,{a:[78+10*Math.sin(t*14),-372+6*Math.sin(t*19)]});    // scratching the head
+      if(t>=S0('n03')) P=Object.assign({},P,{a:[70,-300],cy:-360+bob*.4}) }                                             // hand on chin
+    if(t>=tStand){ const k=io(seg(t,tStand,tStand+.35)); P=mix(P,pose({}),k); st.seated=k<.5 }
+    st.P=P; return st;
+  }
+  const [x,v]=stationX(t,XK); const st={x,s:SS,seated:false}; let P=pose({cy:-425+bob*.5});
+  if(v>40) P=walkLegs(x/34,P);
+  const tip=penTip(t);
+  if(tip){ const [ax,ay]=aim(st,tip[0],tip[1]); P=Object.assign({},P,{a:[ax,ay]}) }
+  // gestures
+  const tTr=W('n08','trick'), tW=S0('n10'), tL=S0('n11'), tCv=W('n12','cover'), tOne=W('n13','one');
+  const grab=W('n07','no'), thr=W('n07','have');
+  if(t>=grab-.1&&t<thr+.25){ const h=t<thr?[1215,640]:qb([1215,640],[1500,300],[2600,500],seg(t,thr,thr+.25)); const [ax,ay]=aim(st,h[0],h[1]); P=Object.assign({},P,{a:[ax,ay]}) }
+  if(t>=tTr&&t<tTr+.5) P=Object.assign({},P,{a:[60,-470],b:[-60,-430]});
+  if(t>=tW&&t<tL){ P=Object.assign({},P,{a:[70+10*Math.sin(t*14),-440+6*Math.sin(t*19)],cx:20,cy:-418}) }
+  if(t>=tL&&t<W('n11','list')){ const [ax,ay]=aim(st,1900,700); P=Object.assign({},P,{a:[ax,ay]}) }
+  if(t>=S0('n12')&&t<tCv) P=Object.assign({},P,{a:[70,-470],b:[-50,-470]});                                        // stretch
+  if(t>=tCv&&t<tCv+.45){ const k=seg(t,tCv,tCv+.3); const [ax,ay]=aim(st,1180,lerp(640,900,k)); P=Object.assign({},P,{a:[ax,ay]}) }
+  if(t>=tOne&&t<S0('n14')) P=Object.assign({},P,{a:[50+8*Math.sin(t*9),-480],b:[-50,-478+8*Math.sin(t*9+1)],cy:-430+Math.abs(Math.sin(t*8))*-10});
+  if(t>=S0('n15')){ const c=W('n15','comment'); if(t>c) P=Object.assign({},P,{a:[110+Math.sin(t*9)*24,-440]}) }
+  st.P=P; return st;
+}
+function headPos(t){ const st=stick(t); return {x:st.x+st.s*st.P.cx,y:FL-8*st.s+st.s*st.P.cy} }
+
+/* ======================= the map ======================= */
+const BR=[['nuc','NUCLEUS',BLUE,'DNA · control'],['mit','MITOCHONDRIA',RED,'energy'],['mem','MEMBRANE',OK,'gatekeeper'],['rib','RIBOSOMES',PURPLE,'build proteins']];
+const brT=()=>[W('n06','nucleus'),W('n06','mitochondria'),W('n06','membrane'),W('n06','ribosomes')];
+const branchPath=k=>{const [a,b]=[N.c,N[BR[k][0]]], mx=(a[0]+b[0])/2+(k%2?40:-40), my=(a[1]+b[1])/2-30; return [a,[mx,my],b]};
+/* where the marker is drawing right now (null = not drawing) */
+function penTip(t){
+  const tc0=W('n05','topic')-.05, tc1=W('n05','middle')+.2, tcl=W('n05','cell');
+  if(t>=tc0&&t<tc1){ const a=-Math.PI/2+seg(t,tc0,tc1)*Math.PI*2; return [N.c[0]+150*Math.cos(a),N.c[1]+95*Math.sin(a)] }
+  if(t>=tcl-.05&&t<tcl+.45) return [N.c[0]-60+seg(t,tcl-.05,tcl+.45)*120,N.c[1]+10];
+  const B=brT();
+  for(let k=0;k<4;k++) if(t>=B[k]-.22&&t<B[k]+.3){ const [a,c,b]=branchPath(k); return qb(a,c,b,io(seg(t,B[k]-.22,B[k]+.25))) }
+  const l0=W('n08','line'), l1=W('n09','ribosomes')+.1;
+  if(t>=l0&&t<l1) return qb(N.nuc,LINKC,N.rib,linkP(t));
+  const r0=W('n12','redraw'), r1=W('n12','memory')+.45;
+  if(t>=r0&&t<r1){ const k=seg(t,r0,r1), st=Math.min(5,Math.floor(k*6)), q=k*6-st;
+    if(st===0){ const a=-Math.PI/2+q*Math.PI*2; return [N.c[0]+150*Math.cos(a),N.c[1]+95*Math.sin(a)] }
+    if(st<5){ const [a,c,b]=branchPath(st-1); return qb(a,c,b,q) } return qb(N.nuc,LINKC,N.rib,q) }
+  return null;
+}
+function linkP(t){ const l0=W('n08','line'), c0=W('n08','connect'), n0=S0('n09'), r=W('n09','ribosomes')+.1;
+  return t<n0?.3*seg(t,l0,c0+.2):lerp(.3,1,io(seg(t,n0,r))) }
+function node(x,y,label,col,s,keyword,kp,hl){
+  return g(x,y,s,circ(4,8,78,'rgba(0,0,0,.12)')+circ(0,0,78,col,`stroke="${PEN}" stroke-width="6"`)+lil(0,label.length>10?8:11,label,label.length>10?21:label.length>7?26:34,'#fff')+
+    (kp>0?g(0,118,back(kp),(hl>0?rect(-118,-34,236*clamp(hl),52,10,'#ffe14d',`opacity=".85"`):'')+lil(0,4,keyword,40,PEN)):''));
+}
+function mapLayer(t,{redraw=false}={}){
+  let s='';
+  const pen=redraw?'#6b6258':PEN;
+  const tc0=redraw?W('n12','redraw'):W('n05','topic')-.05, tc1=redraw?tc0+.3:W('n05','middle')+.2;
+  const B=redraw?[0,1,2,3].map(k=>W('n12','redraw')+(.3+k*.3)*(W('n12','memory')+.45-W('n12','redraw'))/1.8):brT();
+  const colorIn=redraw?W('n13','four'):-1, linkOn=redraw?W('n13','link'):-1;
+  // branches
+  for(let k=0;k<4;k++){ const [a,c,b]=branchPath(k), p=io(seg(t,B[k]-.22,B[k]+.25));
+    const col=redraw&&t<colorIn+k*.12?pen:BR[k][2];
+    s+=drawn(`M${a[0]} ${a[1]}Q${c[0]} ${c[1]} ${b[0]} ${b[1]}`,redraw&&t<colorIn?10:18,col,p) }
+  // link (the redraw only; the first link is drawn by easel())
+  if(redraw){ const lp=seg(t,B[3]+.3,B[3]+.3+(W('n12','memory')+.45-W('n12','redraw'))/6); if(lp>0) s+=dashedLink(lp,t<linkOn?pen:Y,t<linkOn?9:12) }
+  // nodes
+  for(let k=0;k<4;k++){ const [id,label,col,kw]=BR[k], [x,y]=N[id];
+    const pop=back(seg(t,B[k]+.08,B[k]+.38)); if(pop<=0) continue;
+    const kp=redraw?0:seg(t,S0('n07')+.1+k*.16,S0('n07')+.4+k*.16), hl=redraw?0:seg(t,W('n07','pick')+k*.14,W('n07','pick')+.25+k*.14);
+    const c=redraw&&t<colorIn+k*.12?'#d9d2c4':col;
+    s+=node(x,y,label,c,pop,kw,kp,hl);
+    if(redraw&&t>=colorIn+k*.12) s+=g(x+64,y-64,back(seg(t,colorIn+k*.12,colorIn+k*.12+.3)),circ(0,0,30,OK,`stroke="#fff" stroke-width="5"`)+tickMark(0,0,.8,'#fff',11));
+  }
+  // center
+  const cp=seg(t,tc0,tc1);
+  if(cp>0){ s+=drawn(`M${N.c[0]} ${N.c[1]-95}A150 95 0 1 1 ${N.c[0]-1} ${N.c[1]-95}`,redraw?10:16,redraw&&t<colorIn?pen:Y,cp);
+    const tl=redraw?tc1:W('n05','cell'); const n=Math.round(8*seg(t,tl-.05,tl+.35));
+    if(n>0) s+=lil(N.c[0],N.c[1]+20,'THE CELL'.slice(0,n),62,pen) }
+  if(redraw&&t>=linkOn) s+=g(1935,705,back(seg(t,linkOn,linkOn+.3)),circ(0,0,30,OK,`stroke="#fff" stroke-width="5"`)+tickMark(0,0,.8,'#fff',11));
+  return s;
+}
+/* a dashed link drawn up to progress p, as short segments (dash offsets don't combine with the draw-on trick) */
+function dashedLink(p,col,w){ let s='', n=34; for(let i=0;i<n;i+=2){ const a=i/n, b=Math.min((i+1.15)/n,p); if(a>=p) break;
+  const P=qb(N.nuc,LINKC,N.rib,a), Q=qb(N.nuc,LINKC,N.rib,b); s+=path(`M${P[0]} ${P[1]}L${Q[0]} ${Q[1]}`,w,col) } return s }
+
+/* ======================= world: back wall (parallax 0.6) ======================= */
+function wallLayer(t){
+  const wall=mixc('#2b1d15','#6d4a30',DL), stripe=mixc('#33231a','#7a5538',DL);
+  let s=rect(-2500,-2000,8000,5500,0,wall)+`<rect x="-2500" y="-2000" width="8000" height="5500" fill="url(#wp)" opacity="${.55}"/>`;
+  // window with city, rain at night, sun in the morning
+  const wx=460, wy=330, ww=460, wh=520;
+  const sky=`<linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${mixc('#16306e','#ffb55c',DL)}"/><stop offset="1" stop-color="${mixc('#2f56b0','#ffe7a3',DL)}"/></linearGradient>`;
+  let win=sky+rect(wx,wy,ww,wh,10,'url(#sky)');
+  win+=circ(wx+330,lerp(wy+110,wy+150,DL),lerp(34,58,DL),mixc('#f3f0eb','#fff3c4',DL),`opacity="${.95}"`);
+  for(let i=0;i<9;i++){ const bx=wx+i*54-10, bh=120+hash(i)*190;
+    win+=rect(bx,wy+wh-bh,50,bh+10,0,mixc('#0e1a3a','#c98a52',DL));
+    for(let r=0;r<Math.floor(bh/40);r++) for(let c2=0;c2<2;c2++){ const on=hash(i*31+r*7+c2)>.45&&(Math.sin(t*(.6+hash(i+r)*1.5)+i+r)>-.7);
+      if(on) win+=rect(bx+9+c2*20,wy+wh-bh+14+r*40,12,16,2,mixc('#ffd27a','#8a5a32',DL),`opacity="${1-DL*.6}"`) } }
+  if(DL<.9) for(let i=0;i<46;i++){ const x=wx+hash(i)*ww, sp=900+hash(i+5)*500, y=wy+((hash(i+9)*wh+t*sp)%wh);
+    win+=path(`M${x} ${y}l-8 34`,3,'#9fc0ff',`opacity="${.55*(1-DL)}"`) }
+  s+=`<clipPath id="wc"><rect x="${wx}" y="${wy}" width="${ww}" height="${wh}" rx="10"/></clipPath><g clip-path="url(#wc)">${win}</g>`;
+  s+=rect(wx-18,wy-18,ww+36,wh+36,16,'none',`stroke="#c9b9a2" stroke-width="22"`)+path(`M${wx+ww/2} ${wy}V${wy+wh}M${wx} ${wy+wh/2}H${wx+ww}`,12,'#c9b9a2');
+  s+=rect(wx-40,wy+wh+16,ww+80,26,8,'#c9b9a2');
+  // sunbeam
+  if(DL>0) s+=`<path d="M${wx} ${wy}L${wx+ww} ${wy}L${wx+ww+520} ${wy+1300}L${wx+180} ${wy+1300}Z" fill="#ffe7a3" opacity="${.13*DL}"/>`;
+  // wall clock (spins during the overnight redraw)
+  const cx=200, cy=430, sp=t>W('n12','redraw')&&t<W('n12','memory')+.45?(t-W('n12','redraw'))*40:0;
+  const sec=Math.floor(t*1)*6+sp*30, mn=(t*.5+sp*3)*6;
+  s+=circ(cx,cy,92,'#f1e8d8',`stroke="#3a2a1e" stroke-width="12"`)+[...Array(12)].map((_,k)=>path(`M${Math.sin(k*Math.PI/6)*70+cx} ${-Math.cos(k*Math.PI/6)*70+cy}L${Math.sin(k*Math.PI/6)*80+cx} ${-Math.cos(k*Math.PI/6)*80+cy}`,6,'#3a2a1e')).join('')+
+    path(`M${cx} ${cy}L${cx+Math.sin(mn*Math.PI/180)*60} ${cy-Math.cos(mn*Math.PI/180)*60}`,9,'#3a2a1e')+path(`M${cx} ${cy}L${cx+Math.sin(sec*Math.PI/180)*72} ${cy-Math.cos(sec*Math.PI/180)*72}`,4,RED)+circ(cx,cy,8,RED);
+  // calendar: exam friday
+  s+=g(1130,470,1,rect(-110,-130,220,250,14,'#f6f0e1')+rect(-110,-130,220,62,14,RED)+rect(-110,-90,220,22,0,RED)+lil(0,-84,'DECEMBER',30,'#fff')+
+    [...Array(12)].map((_,k)=>circ(-72+(k%4)*48,-30+Math.floor(k/4)*50,9,'#c9c1b2')).join('')+circ(72,70,30,'none',`stroke="${RED}" stroke-width="7"`)+lil(0,110,'EXAM FRIDAY',30,RED),-4);
+  // shelf with books
+  s+=rect(1290,700,520,24,6,'#3a2a1e');
+  [[1310,BLUE,150],[1360,OK,130],[1405,Y,165],[1462,PURPLE,140],[1510,RED,120],[1560,'#d9c39a',155],[1615,BLUE,135],[1690,OK,110,20]].forEach(([x,c,h,r=0])=>s+=g(x,700,1,rect(0,-h,42,h,5,c)+rect(8,-h+20,26,8,3,'rgba(255,255,255,.5)'),r));
+  // sticky notes / poster
+  s+=g(1650,330,1,rect(-170,-110,340,220,10,'#ffe14d')+lil(0,-30,'LINKS',58,PEN)+lil(0,40,'> LISTS',58,PEN),3);
+  s+=g(870,250,1,rect(-70,-60,140,120,6,'#ffd9a0')+lil(0,-6,'powerhouse',22,PEN)+lil(0,24,'of the cell?',22,PEN),-6);
+  // second window by the phone
+  s+=rect(2250,360,300,420,12,mixc('#1d3a7a','#ffe0a0',DL))+rect(2232,342,336,456,16,'none',`stroke="#c9b9a2" stroke-width="20"`)+path('M2400 360V780',10,'#c9b9a2');
+  s+=g(2790,300,1,rect(-150,-80,300,160,12,'#f6f0e1')+lil(0,-12,'1 PAGE',46,PEN)+lil(0,44,'IS ENOUGH',36,Y),-3);
+  // baseboard
+  s+=rect(-2500,1270,8000,40,0,mixc('#1c130e','#4a3322',DL));
+  return s;
+}
+
+/* ======================= world: the room (parallax 1) ======================= */
+function stool(x,s){ return g(x,FL,s,path('M-74-138V-292',13,CHAIR)+rect(-82,-148,116,18,6,CHAIR)+path('M-70-132V-4M22-132V-4',12,CHAIR)) }
+function deskSet(t){
+  let s='';
+  s+=rect(DX+105,DESK_Y,880-DX,22,6,DESK)+path(`M${DX+130} ${DESK_Y+20}V${FL-4}M${985-26} ${DESK_Y+20}V${FL-4}`,14,DESK);
+  // writing paper
+  s+=g(470,DESK_Y-6,1,rect(-70,-8,140,10,3,PAPER),-3);
+  // lamp + glow
+  const glow=(1-DL)*(.9+.1*Math.sin(t*13)*Math.sin(t*7));
+  s+=`<radialGradient id="lg"><stop offset="0" stop-color="#ffc46b" stop-opacity=".55"/><stop offset="1" stop-color="#ffc46b" stop-opacity="0"/></radialGradient>`;
+  if(glow>0) s+=`<ellipse cx="760" cy="${DESK_Y-60}" rx="420" ry="300" fill="url(#lg)" opacity="${glow}"/>`;
+  s+=rect(900,DESK_Y-18,110,18,6,'#3a3634')+path(`M955 ${DESK_Y-18}L920 ${DESK_Y-230}L780 ${DESK_Y-280}`,14,'#3a3634')+
+    g(780,DESK_Y-280,1,`<path d="M-10-30L80-10L60 50L-40 20Z" fill="#3a3634"/>`+circ(10,26,16,mixc('#ffe4a8','#9a948c',DL)),20);
+  // mug + steam
+  s+=rect(690,DESK_Y-74,62,74,10,'#c45a3c')+path(`M752 ${DESK_Y-58}q26 4 0 34`,9,'#c45a3c');
+  for(let i=0;i<3;i++){ const ph=(t*.7+i/3)%1; s+=path(`M${710+i*14} ${DESK_Y-84-ph*120}q${12*Math.sin(t*3+i)} -20 0 -40`,6,'#e9e2d6',`opacity="${.5*Math.sin(ph*Math.PI)}"`) }
+  // alarm clock (rings on "morning")
+  const al=W('n01','morning'), ring=t>al-.05&&t<al+.6?Math.sin(t*90)*6:0;
+  s+=g(800,DESK_Y-52,1,circ(0,0,44,'#e0d6c4',`stroke="#3a2a1e" stroke-width="8"`)+path('M0 0V-26M0 0L18 8',6,'#3a2a1e')+circ(-34,-38,14,RED)+circ(34,-38,14,RED)+
+    (ring?path('M-70-50l-18-12M70-50l18-12M-76-10h-22M76-10h22',7,Y):''),ring);
+  // the 12-page stack
+  s+=stackLayer(t);
+  // goldfish bowl
+  s+=fishBowl(t);
+  return s;
+}
+function stackLayer(t){
+  const p0=.15, p1=W('n01','cell')-.08, burst=W('n13','beat');
+  if(t>=burst) return flyingPages(t-burst);
+  let n=0; const per=i=>lerp(p0,p1,i/11);
+  for(let i=0;i<12;i++) if(t>=per(i)+.18) n=i+1;
+  const sag=t>W('n11','list')+.3&&t<S0('n12')?seg(t,W('n11','never'),W('n11','never')+.4)*10:0;
+  let s=''; for(let i=0;i<n;i++) s+=g(STACK.x+Math.sin(i*1.7)*7,DESK_Y-8-i*15+(i>6?sag*(i-6)*.3:0),1,rect(-80,-7,160,14,3,i%2?'#efe8d8':PAPER,`stroke="#b8ae9c" stroke-width="2"`),Math.sin(i*2.3)*2);
+  // the page in flight
+  for(let i=0;i<12;i++){ const a=per(i), k=seg(t,a,a+.18); if(k>0&&k<1){ const P=qb([470,DESK_Y-20],[555,DESK_Y-200],[STACK.x,DESK_Y-8-i*15],out(k));
+    s+=g(P[0],P[1],1,rect(-70,-50,140,100,6,PAPER,`stroke="#b8ae9c" stroke-width="3"`)+path('M-50-26H50M-50-6H40M-50 14H46',5,'#c8bfae'),k*360) } }
+  // top page title + bullets once "the cell" lands
+  if(n>0){ const top=DESK_Y-8-(n-1)*15, tt=W('n01','cell');
+    s+=g(STACK.x,top-8,back(seg(t,tt,tt+.3)),rect(-92,-120,184,120,8,PAPER,`stroke="#b8ae9c" stroke-width="3"`)+lil(0,-84,'THE CELL',30,PEN)+
+      [0,1,2].map(k=>circ(-66,-56+k*24,4,PEN)+path(`M-54 ${-56+k*24}h${100-k*14}`,5,'#bdb3a2')).join(''),-3);
+    // page counter tag
+    s+=g(STACK.x+110,top-60,1,rect(-62,-28,124,56,28,Y)+lil(0,12,n+'/12',34,'#fff'),6);
+    // cricket on "never asks you that"
+    const cv=W('n11','never'); if(t>cv&&t<S0('n12')){ const hop=Math.abs(Math.sin((t-cv)*7))*28*(t<cv+.9?1:.2);
+      s+=g(STACK.x-30,top-130-hop,1,`<ellipse cx="0" cy="0" rx="22" ry="11" fill="${OK}"/>`+path('M-10 6l-14 14M8 6l16 14M18-6l26-22M14-8l30-8',4,OK)+circ(16,-4,4,PEN));
+      s+=g(STACK.x+40,top-200,back(seg(t,cv+.3,cv+.6)),lil(0,0,'. . .',54,INK)) } }
+  return s;
+}
+function flyingPages(dt){ let s='';
+  for(let i=0;i<30;i++){ const a=-Math.PI*(.15+.7*hash(i)), v=900+hash(i+3)*900, x=STACK.x+Math.cos(a)*v*dt, y=DESK_Y-60+Math.sin(a)*v*dt+900*dt*dt;
+    if(y>FL+200) continue; s+=g(x,Math.min(y,FL-6),1,rect(-60,-42,120,84,6,PAPER,`stroke="#b8ae9c" stroke-width="3"`)+path('M-44-20H44M-44 0H34M-44 20H40',5,'#c8bfae'),dt*(300+hash(i+7)*600)*(i%2?1:-1)) }
+  return s; }
+function fishBowl(t){
+  const x=840+0, y=DESK_Y-330, j1=W('n02','mitochondria'), j2=W('n13','twelve');
+  const jump=Math.max(Math.sin(clamp((t-j1)/.6)*Math.PI),Math.sin(clamp((t-j2)/.6)*Math.PI))*90;
+  const fx=x+38*Math.sin(t*1.3), fy=y+12*Math.sin(t*2.1)-jump, dir=Math.cos(t*1.3)>0?1:-1;
+  let s='';
+  s+=`<ellipse cx="${x}" cy="${y}" rx="84" ry="74" fill="#7fc6e8" opacity=".35"/>`+path(`M${x-84} ${y-20}A84 74 0 1 0 ${x+84} ${y-20}`,5,'#cfe9f5');
+  s+=g(fx,fy,1,`<ellipse cx="0" cy="0" rx="26" ry="16" fill="${Y}"/><path d="M-22 0L-44-16L-44 16Z" fill="${Y}"/>`+circ(12,-4,4,PEN),jump>5?-30*dir:0);
+  s=s.replace(`translate(${fx} ${fy})`,`translate(${fx} ${fy}) scale(${dir} 1)`);
+  for(let i=0;i<3;i++){ const ph=(t*.8+i/3)%1; s+=circ(x+20*Math.sin(i*2+t),y+30-ph*90,5+i,'none',`stroke="#e6f6fd" stroke-width="3" opacity="${1-ph}"`) }
+  const q=S0('n10'); if(t>q&&t<S0('n11')) s+=g(x+70,y-110,back(seg(t,q+.15,q+.45)),circ(0,0,38,'#fff')+txt(0,22,'?',58,Y,900));
+  s+=rect(x-70,y+64,140,18,6,'#3a3634')+rect(x-14,y+80,28,DESK_Y-y-80,4,'#3a3634');
+  return s;
+}
+function easel(t){
+  let s='';
+  s+=path(`M${SHEET.x+120} ${SHEET.y+SHEET.h}L${SHEET.x+60} ${FL-4}M${SHEET.x+SHEET.w-120} ${SHEET.y+SHEET.h}L${SHEET.x+SHEET.w-60} ${FL-4}M${SHEET.x+SHEET.w/2} ${SHEET.y+SHEET.h}L${SHEET.x+SHEET.w/2} ${FL-60}`,16,'#6b5440');
+  s+=rect(SHEET.x+8,SHEET.y+12,SHEET.w,SHEET.h,8,'rgba(0,0,0,.25)')+rect(SHEET.x,SHEET.y,SHEET.w,SHEET.h,8,PAPER)+`<rect x="${SHEET.x}" y="${SHEET.y}" width="${SHEET.w}" height="${SHEET.h}" fill="url(#grid)"/>`;
+  s+=rect(SHEET.x-20,SHEET.y-30,SHEET.w+40,36,8,'#6b5440');
+  s+=`<clipPath id="sh"><rect x="${SHEET.x}" y="${SHEET.y}" width="${SHEET.w}" height="${SHEET.h}"/></clipPath><g clip-path="url(#sh)">`;
+  s+=mapLayer(t);
+  // the long sentence strip (no sentences!)
+  const ts=W('n07','no'), tx=W('n07','sentences')+.05, tcr=W('n07','so')-.05;
+  if(t>=ts&&t<tcr){ const sl=out(seg(t,ts,ts+.35));
+    s+=g(lerp(900,1560,sl),470,1,rect(-360,-44,720,88,10,'#fff',`stroke="${PEN}" stroke-width="5"`)+txt(0,10,'The mitochondria is a double-membrane organelle that is responsible for…',22,PEN,600)+
+      (t>tx?crossMark(0,0,back(seg(t,tx,tx+.25))*3.2,RED,9):''),-2) }
+  // overnight cover sheet, then the redraw on top of it
+  const cv=W('n12','cover');
+  if(t>=cv){ const k=out(seg(t,cv,cv+.4)); s+=rect(SHEET.x,SHEET.y,SHEET.w,SHEET.h*k,0,'#fbf7ee')+rect(SHEET.x,SHEET.y+SHEET.h*k-14,SHEET.w,14,4,'#d8cfbd');
+    if(k>=1) s+=mapLayer(t,{redraw:true}) }
+  s+=`</g>`;
+  // the link: dashed, drawn in segments, plus the envelope riding it
+  const lp=linkP(t), cvr=t>=cv;
+  if(lp>0&&!cvr){ s+=dashedLink(lp,Y,12);
+    const glow=t>W('n11','linking')&&t<W('n11','list')?.5+.5*Math.sin(t*12):0; if(glow>0) s+=`<g opacity="${glow*.5}">`+dashedLink(lp,'#ffe7a3',26)+`</g>`;
+    const n0=S0('n09'), r=W('n09','ribosomes')+.1; if(t>=n0&&t<r+.35){ const P=qb(N.nuc,LINKC,N.rib,lp);
+      s+=g(P[0],P[1]-6,1,rect(-34,-24,68,48,6,'#fff',`stroke="${PEN}" stroke-width="5"`)+path('M-34-24L0 4L34-24',5,PEN),Math.sin(t*10)*8) }
+    const ti=W('n09','instructions'); if(t>ti) s+=g(2160,800,back(seg(t,ti,ti+.3)),rect(-140,-30,280,60,30,Y)+lil(0,12,'sends instructions',30,'#fff'),-6);
+    const pr=W('n11','proves'); if(t>pr&&t<S0('n12')){ const k=seg(t,pr-.05,pr+.12); s+=g(1760,925,lerp(2.4,1,out(k)),rect(-170,-46,340,92,10,'none',`stroke="${OK}" stroke-width="10"`)+lil(0,16,'UNDERSTOOD',48,OK),-8,k) } }
+  // cord for the cover sheet
+  s+=path(`M${SHEET.x-6} ${SHEET.y}V${t>=cv&&t<cv+.4?lerp(860,980,seg(t,cv,cv+.3)):860}`,4,'#3a2a1e')+circ(SHEET.x-6,t>=cv&&t<cv+.4?lerp(870,990,seg(t,cv,cv+.3)):870,10,RED);
+  // trick sticky + uncapped cap
+  const tt=W('n08','trick'); if(t>tt) s+=g(SHEET.x+SHEET.w-90,SHEET.y+60,back(seg(t,tt,tt+.3)),rect(-80,-50,160,100,8,'#ffe14d')+lil(0,14,'THE TRICK',30,PEN),8);
+  if(t>tt&&t<tt+.9){ const k=seg(t,tt,tt+.9); s+=g(lerp(1160,1300,k),lerp(600,400,k)+900*(k-.35)*(k-.35)-110,1,rect(-12,-10,24,20,5,PEN),k*720) }
+  return s;
+}
+function paperBall(t){ const th=W('n07','have'), tl=th+.75, tc=W('n07','so')-.05;
+  if(t>=tc&&t<th) return g(1215,640,lerp(2.2,1.1,seg(t,tc,tc+.3)),ballShape(1),t*200);
+  if(t>=th&&t<tl+.3){ const k=seg(t,th,tl), P=qb([1215,640],[1800,180],[BIN.x,FL-110],k); return g(P[0],P[1],1,ballShape(1.1),k*900) }
+  return ''; }
+const ballPos=t=>{const th=W('n07','have'), k=seg(t,th,th+.75); return qb([1215,640],[1800,180],[BIN.x,FL-110],k)};
+function bin(t){ const tl=W('n07','have')+.75, bounce=t>tl&&t<tl+.4?Math.sin((t-tl)*24)*6:0;
+  return g(BIN.x,FL,1,`<path d="M-62-150L62-150L48 0L-48 0Z" fill="#4a4442"/>`+rect(-70,-160,140,18,6,'#5c5552')+path('M-30-130L-24-14M0-130V-14M30-130L24-14',5,'#3a3634')+(t>tl?g(0,-158,1,ballShape(.9)):''),bounce) }
+function giantPhone(t){
+  const s0=S0('n14'), tn=W('n14','notes'), tm=W('n14','map'), tsec=W('n14','seconds'), tq=W('n14','quizzes'), ti=W('n14','it');
+  let s=rect(PH.x+14,PH.y+18,PH.w,PH.h,70,'rgba(0,0,0,.3)')+rect(PH.x,PH.y,PH.w,PH.h,70,'#141414',`stroke="#4a4442" stroke-width="10"`)+rect(PH.x+26,PH.y+26,PH.w-52,PH.h-52,48,'#1c1714');
+  s+=rect(PH.x+PH.w/2-60,PH.y+44,120,26,13,'#000');
+  const cx=PH.x+PH.w/2, on=seg(t,s0-.3,s0+.2);
+  let sc=g(cx,PH.y+150,1,logo(-175,-42,80)+`<text x="-80" y="16" font-family="Inter" font-weight="900" font-size="46" fill="${INK}">StudyCove</text>`,0,on);
+  sc+=g(cx,PH.y+270,back(seg(t,tn,tn+.3)),rect(-190,-46,380,92,20,'#2a221d',`stroke="${GREY}" stroke-width="4"`)+rect(-170,-30,46,60,8,RED)+txt(-147,10,'PDF',18,'#fff',900)+`<text x="-104" y="12" font-family="Inter" font-weight="800" font-size="30" fill="${INK}">biology-notes.pdf</text>`);
+  // mini map grows in seconds
+  const mp=seg(t,tm-.1,tm+.7), mc=[cx,PH.y+540], pts=[[-130,-110,BLUE],[130,-110,RED],[-130,110,OK],[130,110,PURPLE]];
+  if(mp>0){ pts.forEach(([dx,dy,c],k)=>{ const q=seg(mp,k*.15,k*.15+.4); sc+=drawn(`M${mc[0]} ${mc[1]}L${mc[0]+dx} ${mc[1]+dy}`,8,c,q)+circ(mc[0]+dx,mc[1]+dy,34*back(seg(mp,k*.15+.3,k*.15+.55)),c) });
+    sc+=circ(mc[0],mc[1],52*back(seg(mp,0,.25)),Y)+lil(mc[0],mc[1]+10,'CELL',26,'#fff');
+    sc+=dashedMini(mc,mp) }
+  if(t>tsec) sc+=g(cx+150,PH.y+400,back(seg(t,tsec,tsec+.3)),rect(-70,-30,140,60,30,OK)+txt(0,11,'3 sec',28,'#fff',900));
+  // quiz card
+  if(t>tq-.1){ const k=out(seg(t,tq-.1,tq+.3)); let q=rect(-210,-150,420,330,26,'#f6f0e1')+`<text x="-180" y="-96" font-family="Inter" font-weight="900" font-size="26" fill="${PEN}">What does the nucleus</text><text x="-180" y="-62" font-family="Inter" font-weight="900" font-size="26" fill="${PEN}">send to the ribosomes?</text>`;
+    ['Energy','Instructions','Water'].forEach((o,i)=>{ const right=i===1&&t>ti+.05; q+=rect(-180,-30+i*68,360,54,14,right?OK:'#e7dfcf')+`<text x="-160" y="${6+i*68}" font-family="Inter" font-weight="800" font-size="26" fill="${right?'#fff':PEN}">${o}</text>`+(right?tickMark(150,-3+i*68,.75,'#fff',10):'') });
+    sc+=g(cx,PH.y+lerp(1100,820,k),1,q) }
+  s+=`<clipPath id="ps"><rect x="${PH.x+26}" y="${PH.y+26}" width="${PH.w-52}" height="${PH.h-52}" rx="48"/></clipPath><g clip-path="url(#ps)">${sc}</g>`;
+  // every feature, as a sign under the phone
+  const tf=W('n14','quizzes')+.2; if(t>tf){ const k=back(seg(t,tf,tf+.35));
+    s+=g(cx,PH.y-70,k,rect(-330,-46,660,92,46,Y)+txt(0,-2,'notes · mind maps · flashcards · quizzes',27,'#fff',900)+txt(0,30,'AI tutor · practice tests · blurting · mock exams · coach',22,'#fff',800)) }
+  return s;
+}
+function dashedMini(mc,mp){ const q=seg(mp,.75,1); if(q<=0) return ''; const a=[mc[0]-130,mc[1]-110], b=[mc[0]+130,mc[1]+110], c=[mc[0]+170,mc[1]-40]; let s='';
+  for(let i=0;i<14;i+=2){ const u=i/14, v=Math.min((i+1)/14,q); if(u>=q) break; const P=qb(a,c,b,u), Q=qb(a,c,b,v); s+=path(`M${P[0]} ${P[1]}L${Q[0]} ${Q[1]}`,6,Y) } return s }
+function banner(t){ const t0=W('n13','one'); if(t<t0) return ''; const k=back(seg(t,t0,t0+.45)), sw=Math.sin((t-t0)*5)*3*Math.exp(-(t-t0)*1.5);
+  return g(1000,lerp(-300,250,k),1,path('M-260-200V-60M260-200V-60',5,'#3a2a1e')+rect(-300,-70,600,150,18,Y,`stroke="${PEN}" stroke-width="6"`)+lil(0,30,'1 PAGE > 12 PAGES',62,'#fff'),sw) }
+function bubble(t){ const tr=W('n01','remember'), tm=S0('n02'), end=S0('n03')+.35; if(t<tr||t>end) return '';
+  const h=headPos(t), k=back(seg(t,tr,tr+.3)), op=1-seg(t,S0('n03'),end), bx=h.x+150, by=h.y-240;
+  let s=circ(h.x+60,h.y-90,12*k,'#fff')+circ(h.x+95,h.y-140,20*k,'#fff')+g(bx,by,k,`<ellipse cx="0" cy="0" rx="200" ry="110" fill="#fff"/>`+
+    (t<tm?[-40,0,40].map((d,i)=>circ(d,0,12*(.6+.4*Math.sin(t*8-i)),'#c9c1b2')).join(''):g(0,0,back(seg(t,tm,tm+.3)),lil(0,16,'Mitochondria',52,PEN)+
+      g(150,-70,1,path('M0-22V22M-22 0H22',6,Y),t*90))));
+  return `<g opacity="${op}">${s}</g>`; }
+function floorLayer(){ return rect(-3000,FL,9000,2000,0,'#3b2b20')+`<rect x="-3000" y="${FL}" width="9000" height="2000" fill="url(#planks)"/>`+rect(-3000,FL,9000,10,0,'#2a1d15') }
+
+/* ======================= inside the head ======================= */
+function brainInside(t,vis){
+  if(vis<=0) return '';
+  let s=`<clipPath id="bc"><circle r="43"/></clipPath><g clip-path="url(#bc)" opacity="${vis}">`+circ(0,0,43,PLUM);
+  for(let i=0;i<40;i++){ const a=hash(i)*Math.PI*2, r=8+hash(i+1)*34, ph=t*(.2+hash(i+2)*.5); s+=circ(Math.cos(a+ph)*r,Math.sin(a+ph)*r,.35+hash(i+3)*.5,'#b48ad0',`opacity="${.3+.3*Math.sin(t*3+i)}"`) }
+  const tb=W('n03','brain'), pb=back(seg(t,tb-.15,tb+.25)), pulse=1+.05*Math.sin(t*8);
+  const brain=`<path d="M-12-2C-15-9-9-15-3-13C-1-17 6-17 8-12C14-12 16-5 13-1C16 4 12 10 6 9C4 13-3 13-5 9C-11 10-15 5-12-2Z" fill="${PINK}" stroke="#7a2f55" stroke-width=".7"/>`+
+    path('M-7-6Q-3-3-6 1M2-9Q0-4 4-1M7 2Q3 4 5 7M-3 4Q0 6-2 9',.55,'#b24a7c');
+  s+=g(0,1,pb*pulse,brain);
+  // pages fly in and bounce off
+  const p0=W('n03','doesnt')-.15, p1=W('n03','pages')+.25;
+  for(let i=0;i<4;i++){ const st=lerp(p0,p1-.2,i/3), a=[-2.4,-.7,2.5,.6][i], inK=seg(t,st,st+.25), outK=seg(t,st+.25,st+.8);
+    if(inK<=0||outK>=1) continue; const r=inK<1?lerp(44,15,inK):lerp(15,52,out(outK)), x=Math.cos(a)*r, y=Math.sin(a)*r;
+    s+=g(x,y,1,rect(-4,-5,8,10,.8,PAPER,`stroke="${PEN}" stroke-width=".35"`)+path('M-2.6-2.5H2.6M-2.6-.5H2M-2.6 1.5H2.4',.4,'#b8ae9c'),outK*400*(i%2?1:-1));
+    if(inK>=1&&outK<.5) s+=crossMark(Math.cos(a)*15,Math.sin(a)*15,.16*back(seg(outK,0,.3)),RED,7) }
+  // the network lights up
+  const tc=W('n03','stores')-.1, NN=[[-24,-14,BLUE],[22,-18,RED],[28,10,OK],[-26,14,PURPLE],[0,-30,Y],[4,28,'#4fc3c9']];
+  const LK=[[0,4],[4,1],[1,2],[2,5],[5,3],[3,0],[0,2],[4,5]];
+  LK.forEach(([a,b],k)=>{ const q=seg(t,tc+.1+k*.06,tc+.35+k*.06); if(q>0){ const A=NN[a],B=NN[b];
+    s+=drawn(`M${A[0]} ${A[1]}L${B[0]} ${B[1]}`,.7,'#ffd27a',q);
+    if(q>=1){ const ph=(t*1.4+k*.37)%1; s+=circ(lerp(A[0],B[0],ph),lerp(A[1],B[1],ph),.9,'#fff') } } });
+  NN.forEach(([x,y,c],k)=>{ const q=back(seg(t,tc+k*.05,tc+.25+k*.05)); s+=circ(x,y,3.2*q*(1+.08*Math.sin(t*6+k)),c,`stroke="#fff" stroke-width=".5"`) });
+  return s+'</g>';
+}
+
+/* ======================= foreground (parallax 1.6, blurred) ======================= */
+const FG=[[-500,1700,'leaf',1.2],[300,1820,'cup',1],[900,40,'hang',1.1],[1500,1760,'chair',1.1],[2150,1700,'leaf',1],[2750,1820,'cup',1],[3350,40,'hang',1],[3950,1720,'leaf',1.2],[4500,1800,'chair',1]];
+function fgItem(k,t,i){ const sw=Math.sin(t*1.3+i)*4;
+  if(k==='leaf') return [0,1,2,3,4].map(j=>g(0,0,1,`<path d="M0 0C-40-120-10-260 30-340C70-250 60-110 0 0Z" fill="#1d3b22"/>`,-50+j*25+sw)).join('');
+  if(k==='hang') return [0,1,2,3].map(j=>g(-90+j*60,0,1,`<path d="M0 0C-30 90-10 200 20 260C50 190 40 80 0 0Z" fill="#1d3b22"/>`,-15+j*10+sw)).join('');
+  if(k==='cup') return rect(-70,-200,140,200,16,'#2a1f19')+path('M-30-200L-60-380M0-200L10-400M30-200L70-360',16,'#5a3a24');
+  if(k==='chair') return rect(-180,-420,360,60,20,'#231a15')+rect(-160,-370,40,370,10,'#231a15')+rect(120,-370,40,370,10,'#231a15');
+  return ''; }
+function fgLayer(t,z,c){ const op=1-seg(z,2.2,3); if(op<=0) return ''; const p=1.6, zz=Math.pow(z,p), cx=ANC.x+(c.x-ANC.x)*p, cy=ANC.y+(c.y-ANC.y)*p, hw=760/zz, hh=1250/zz;
+  return `<g opacity="${op*.92}">`+FG.filter(([x,y])=>Math.abs(x-cx)<hw+500&&Math.abs(y-cy)<hh+500).map(([x,y,k,s],i)=>window.NOFX?g(x,y,s,fgItem(k,t,i)):`<g filter="url(#fgb)">${g(x,y,s,fgItem(k,t,i))}</g>`).join('')+'</g>' }
+/* dust motes, their own parallax 1.25, wrapped around the camera */
+function motes(t,c,h){ if(c.z>2.6) return ''; const p=1.25, z=Math.pow(c.z,p), cx=ANC.x+(c.x-ANC.x)*p, cy=ANC.y+(c.y-ANC.y)*p, TW=1500/z, TH=2400/z; let s='';
+  for(let i=0;i<26;i++){ const x=cx-TW/2+(((hash(i)*TW+t*(8+hash(i+1)*14)-cx)%TW)+TW)%TW, y=cy-TH/2+(((hash(i+2)*TH-t*(10+hash(i+3)*24)-cy)%TH)+TH)%TH;
+    s+=circ(x+Math.sin(t*.9+i)*12,y,(2.4+hash(i+4)*3.6)/Math.sqrt(z),DL>.5?'#fff3c4':'#ffd9a0',`opacity="${.25+.3*Math.sin(t*1.7+i*2)**2}"`) }
+  return `<g transform="${layerTf(p,c,h)}">${s}</g>` }
+
+/* ======================= captions: 1-2 words, Lilita, white on black outline ======================= */
+let CHUNKS=null;
+function buildChunks(){ const out=[];
+  for(const id of Object.keys(VO)){ const v=VO[id], w=v.w; let i=0;
+    while(i<w.length){ let n=1, len=w[i][0].length;
+      while(!/[.,?!]$/.test(w[i+n-1][0])&&i+n<w.length&&n<3&&len+w[i+n][0].length<=15){ len+=w[i+n][0].length; n++ }
+      out.push({t:v.t+w[i][3]-.04,words:w.slice(i,i+n)}); i+=n } }
+  out.sort((a,b)=>a.t-b.t); return out; }
+function caption(t){ let c=null; for(const ch of CHUNKS) if(ch.t<=t) c=ch; if(!c) return '';
+  const id=Object.keys(VO).find(k=>VO[k].w.includes(c.words[0])), v=VO[id];
+  const last=c.words[c.words.length-1], endT=v.t+v.d+.12; if(t>endT&&!(v.w.indexOf(last)<v.w.length-1)) return '';
+  const k=seg(t,c.t,c.t+.08), line=c.words.map(w=>`<tspan fill="${w[1]?Y:'#fff'}">${w[0].replace(/&/g,'&amp;')}</tspan>`).join(' ');
+  return `<g transform="translate(540 1300)" opacity="${.35+.65*k}"><text x="0" y="0" text-anchor="middle" font-family="Lilita" font-size="84" stroke="#000" stroke-width="14" stroke-linejoin="round" paint-order="stroke" fill="#fff">${line}</text></g>`; }
+
+/* ======================= build the plan from the narration ======================= */
+function plan(){
+  // where the stickman stands over time
+  const run=[W('n04','try'),S0('n05')+.2];
+  XK=[[W('n04','tonight')+.45,DX],[run[0],DX+60],[run[1],1110],
+      [W('n07','no')-.2,1110],[W('n07','no')+.1,1140],[W('n10','wait'),1140],[W('n10','wait')+.3,1080],
+      [W('n12','redraw')-.1,1080],[W('n12','redraw')+.2,1120],[S0('n14')+.1,1120],[W('n14','quizzes'),2560],[99,2560]];
+  // camera
+  const w1=k=>W('n01',k), w3=(k,n)=>W('n03',k,n);
+  const hp=t=>headPos(t);
+  comp(0,520,960,1.7,0,{din:0,vx:40,vy:-20,vz:-.06});                          // writing, pages flying onto the stack
+  comp(W('n01','next')-.15,600,840,1.0,0);                                       // morning, alarm
+  comp(S0('n02')-.3,450,670,1.45,0,{vz:.04});                                     // bubble: "Mitochondria"
+  comp(S0('n03'),0,0,22,0,{din:1.6,vz:-.05,f:t=>({x:hp(t).x,y:hp(t).y})});       // the one big move: into the head
+  comp(S0('n04')-.6,0,0,2.6,0,{din:1.3,vz:-.03,f:t=>({x:hp(t).x+40,y:hp(t).y+60})});   // back out to his head
+  comp(W('n04','try')+.05,1000,830,.75,0,{din:1.0,vz:.02});                        // then pull back to the room                                // out, wide: he runs to the easel
+  comp(S0('n05')+.05,1750,780,1.1,0,{vz:.04});                                   // the centre: THE CELL
+  comp(S0('n06'),1750,770,1.05,0,{vx:30});                                        // all four branches in one shot
+  comp(W('n07','no')-.15,1450,580,1.45,0,{vx:35});                                // the long sentence, crumpled
+  comp(W('n07','pick')-.1,1750,790,1.2,0);                                        // keywords highlighted
+  comp(S0('n08'),1550,800,.95,0);                                                 // the trick: wide with the stickman
+  comp(S0('n09'),0,0,1.55,0,{din:.8,f:t=>{const P=qb(N.nuc,LINKC,N.rib,linkP(t)); return {x:P[0],y:P[1]}}});   // ride along the link
+  comp(S0('n10')-.1,1300,850,1.0,0);                                              // "Wait": stickman + fish
+  comp(S0('n11')+.1,1800,800,1.2,0);                                              // link glows, UNDERSTOOD
+  comp(W('n11','list')-.25,1150,850,.8,0);                                       // wide: the list stack on the desk
+  comp(S0('n12'),1350,800,.75,0);                                                 // morning, cover the map
+  comp(W('n12','redraw')-.1,1750,780,1.1,0);                                      // redraw from memory
+  comp(S0('n13')+.05,1800,770,1.35,0);                                            // ticks + link
+  comp(W('n13','one')-.15,1150,800,.62,0,{din:1.1});                              // pull back: the stack explodes
+  comp(S0('n14'),2850,800,.9,0);                                                  // the giant phone
+  comp(W('n14','quizzes')-.2,2880,860,1.25,0);                                    // quiz card
+  comp(S0('n15'),2700,790,.95,0);                                                 // Comment LINK
+  COMPS.sort((a,b)=>a.t-b.t);
+  for(let i=1;i<COMPS.length;i++){ const c=COMPS[i]; if(c.din>=0) continue;
+    const a=target(COMPS[i-1],c.t), b=target(c,c.t+.6), zs=Math.min(a.z,b.z), tr=Math.hypot(a.x-b.x,a.y-b.y)*zs, zr=Math.abs(Math.log(b.z/a.z));
+    const gap=(COMPS[i+1]?COMPS[i+1].t:c.t+3)-c.t; c.din=Math.min(clamp(Math.max(tr/600,zr/Math.log(1.5)*.7),.6,1.4),gap-.1) }
+  SHAKES.push([W('n11','proves'),5],[W('n13','beat'),8]);
+  MOODS=[[0,''],[W('n01','cell')+.55,'z'],[W('n01','morning'),'!'],[W('n01','remember'),'...'],[S0('n03'),''],[W('n05','cell')+.25,'ok'],[S0('n07'),''],
+    [W('n07','sentences')+.05,'no'],[W('n07','pick'),''],[W('n08','trick'),'!'],[S0('n09'),''],[S0('n10'),'?'],[W('n11','proves'),'ok'],[S0('n12'),'...'],
+    [W('n12','cover'),''],[W('n13','four'),'ok'],[S0('n14'),''],[S0('n15'),'ok']];
+  CHUNKS=buildChunks();
+}
+
+/* ======================= render one frame ======================= */
+const DEFS=`<defs>
+<pattern id="wp" width="120" height="120" patternUnits="userSpaceOnUse"><rect width="60" height="120" fill="#ffffff" opacity=".035"/><path d="M90 20l10 10-10 10-10-10z M30 80l8 8-8 8-8-8z" fill="#ffffff" opacity=".06"/></pattern>
+<pattern id="planks" width="400" height="90" patternUnits="userSpaceOnUse"><path d="M0 88H400M140 0V90M330 0V90" stroke="#2a1d15" stroke-width="5"/><path d="M20 40h80M200 60h90" stroke="#4a3626" stroke-width="4"/></pattern>
+<pattern id="grid" width="50" height="50" patternUnits="userSpaceOnUse"><path d="M50 0H0V50" fill="none" stroke="#d9cfba" stroke-width="2"/></pattern>
+<filter id="fgb" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="7"/></filter>
+<radialGradient id="vig" cx=".5" cy=".5" r=".75"><stop offset=".6" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".55"/></radialGradient>
+</defs>`;
+window.render=async t=>{
+  if(!CHUNKS) plan();
+  T=t; DL=daylight(t);
+  const c=cam(t), h=handheld(t);
+  const st=stick(t), bvis=io(seg(c.z,3.5,15));
+  // the stickman, with the brain inside his head when the camera is in there
+  const man=(st.seated?stool(st.x,st.s):'')+figure(st.P,st.x,FL,st.s,card(t,MOODS),{item:!penTip(t)&&t>S0('n08')&&t<S0('n10')?'marker':'',inner:brainInside(t,bvis),bandOp:1-seg(c.z,3,8)});
+  const tip=penTip(t), magic=tip?g(tip[0],tip[1],1,[0,1,2].map(k=>circ(-30-k*26+Math.sin(t*20+k)*6,40+k*22,7-k*2,Y,`opacity="${.7-k*.2}"`)).join('')+g(0,0,1,rect(-4,-14,70,28,9,Y,`stroke="${PEN}" stroke-width="4"`)+rect(60,-9,20,18,4,PEN),-125)):'';
+  const room=floorLayer()+deskSet(t)+easel(t)+bin(t)+giantPhone(t)+(st.seated?'':stool(DX,SS))+man+magic+paperBall(t)+bubble(t)+banner(t)+
+    (t>=S0('n15')?g(2320,640,back(seg(t,W('n15','comment'),W('n15','comment')+.3)),rect(-200,-80,400,160,44,Y)+path('M60 70L120 130L130 70',26,Y)+lil(0,30,'LINK'.slice(0,Math.floor(seg(t,W('n15','link')-.1,W('n15','link')+.35)*4.99))||'|',100,'#fff'))+
+      (t>W('n15','send')?(()=>{const q=io(seg(t,W('n15','send'),W('n15','send')+.7)), P=qb([2420,600],[2700,300],[2900,560],q);
+        return g(P[0],P[1],1,`<path d="M-44 6L48-40L14 46L-2 12Z" fill="${Y}" stroke="${PEN}" stroke-width="6" stroke-linejoin="round"/>`)+g(2900,1390,back(seg(t,W('n15','send')+.4,W('n15','send')+.8)),logo(-230,-44,88)+lil(50,22,'studycove.pro',62,'#fff'))})():''):'');
+  const fgPages=(()=>{const tb=W('n13','beat'); if(t<tb||t>tb+1.6) return ''; const fc=cam(tb), fx=ANC.x+(fc.x-ANC.x)*1.6, fy=ANC.y+(fc.y-ANC.y)*1.6; let s='';
+    for(let i=0;i<9;i++){ const d=t-tb, x=fx-500+hash(i+40)*1000+(hash(i+41)-.5)*1600*d, y=fy+300-hash(i+42)*900+(-500+hash(i+43)*400)*d+500*d*d;
+      s+=g(x,y,1.6,rect(-60,-42,120,84,6,PAPER,`stroke="#b8ae9c" stroke-width="3"`)+path('M-44-20H44M-44 0H34M-44 20H40',5,'#c8bfae'),d*(400+hash(i)*500)) } return s})();
+  $('#stage').innerHTML=DEFS+
+    `<g transform="${layerTf(.6,c,h)}">${wallLayer(t)}</g>`+
+    `<g transform="${layerTf(1,c,h)}">${room}</g>`+
+    motes(t,c,h)+
+    `<g transform="${layerTf(1.6,c,h)}">${fgLayer(t,c.z,c)}${fgPages}</g>`+
+    (window.NOFX?'':rect(0,0,1080,1920,0,'url(#vig)'))+caption(t);
+};
+
+/* ======================= sound cues (narration + effects, no music) ======================= */
+window.buildEvents=()=>{ if(!CHUNKS) plan(); const E=[], ev=(n,t,g=1)=>E.push([n,+t.toFixed(3),g]);
+  // whoosh on the bigger camera moves
+  for(let i=1;i<COMPS.length;i++){ const a=target(COMPS[i-1],COMPS[i].t), b=COMPS[i].f?target(COMPS[i],COMPS[i].t):COMPS[i];
+    const d=Math.hypot(a.x-b.x,a.y-b.y)*Math.min(a.z,b.z)+Math.abs(Math.log(a.z/b.z))*500; if(d>380&&i%2===1) ev('whoosh',COMPS[i].t-.08,.45) }
+  for(let i=0;i<12;i++) ev('flip',lerp(.15,W('n01','cell')-.08,i/11)+.05,.8);
+  for(let k=0;k<10;k++) ev('scribble',.05+k*.22,.5);
+  ev('thud',W('n01','cell'),.9); ev('snore',W('n01','cell')+.7,.7); ev('alarm',W('n01','morning')-.05,.8);
+  ev('sparkle',S0('n02'),.9); ev('bloop',S0('n02')+.1,1);
+  ev('zoom',S0('n03'),.6); ev('pop',W('n03','brain'),.9);
+  for(let i=0;i<4;i++){ const st=lerp(W('n03','doesnt')-.15,W('n03','pages')+.05,i/3); ev('boing',st+.25,.9) }
+  for(let k=0;k<6;k++) ev('ding',W('n03','stores')-.1+k*.05,.5); ev('sparkle',W('n03','connections'),.8);
+  ev('zoom',S0('n04'),.5); ev('chair',W('n04','tonight')+.1,.8);
+  for(let k=0;k<6;k++) ev('step',W('n04','try')+k*.2,.9);
+  ev('squeak',W('n05','topic'),.9); ev('squeak',W('n05','cell'),.7);
+  brT().forEach(tk=>{ ev('squeak',tk-.2,.8); ev('pop',tk+.12,.8) });
+  for(let k=0;k<4;k++) ev('pop',S0('n07')+.12+k*.16,.6);
+  ev('whoosh',W('n07','no'),.5); ev('buzz',W('n07','sentences')+.05,.8); ev('crumple',W('n07','so')-.05,1); ev('whoosh',W('n07','have'),.6); ev('thud',W('n07','have')+.75,.8);
+  for(let k=0;k<4;k++) ev('squeak',W('n07','pick')+k*.14,.5);
+  ev('snap',W('n08','trick'),1); ev('pop',W('n08','trick')+.05,.8); ev('squeak',W('n08','line'),.8);
+  ev('zing',S0('n09'),.8); ev('ding',W('n09','ribosomes')+.1,.9); ev('pop',W('n09','instructions'),.6);
+  ev('boing',S0('n10')+.05,.8); ev('bloop',S0('n10')+.2,.9);
+  ev('sparkle',W('n11','linking'),.7); ev('stamp',W('n11','proves'),1); ev('whoosh',W('n11','list')-.1,.6); ev('chirp',W('n11','never'),.9); ev('chirp',W('n11','never')+.5,.7);
+  ev('yawn',S0('n12'),.6); ev('whoosh',W('n12','cover'),.6); for(let k=0;k<8;k++) ev('squeak',W('n12','redraw')+k*.2,.45);
+  for(let k=0;k<4;k++) ev('ding',W('n13','four')+k*.12,.7); ev('ding',W('n13','link'),.9);
+  ev('whoosh',W('n13','one')-.1,.6); ev('thud',W('n13','beat'),1); ev('papers',W('n13','beat'),1); ev('sparkle',W('n13','twelve'),.9); ev('bloop',W('n13','twelve'),1);
+  ev('whoosh',S0('n14')-.08,.6); ev('pop',W('n14','notes'),.8); for(let k=0;k<5;k++) ev('pop',W('n14','map')+k*.14,.55); ev('ding',W('n14','seconds'),.8);
+  ev('whoosh',W('n14','quizzes')-.1,.4); ev('ding',W('n14','it')+.05,.9); ev('pop',W('n14','quizzes')+.2,.7);
+  ev('pop',W('n15','comment'),.8); [0,1,2,3].forEach(k=>ev('tick',W('n15','link')+k*.11,1.4)); ev('whoosh',W('n15','send'),.6); ev('ding',W('n15','send')+.6,.9);
+  return E.sort((a,b)=>a[1]-b[1]); };
+window.ready=Promise.all([document.fonts.load('900 40px Inter'),document.fonts.load('700 40px Inter'),document.fonts.load('40px Lilita')]);
+</script>

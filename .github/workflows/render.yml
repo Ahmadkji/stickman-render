@@ -1,0 +1,89 @@
+name: render
+# Parallel render of job/: N runners each render a slice of the frames, then one job joins
+# the slices (no re-encode), adds job/mix.flac at -14 LUFS and uploads the finished MP4.
+on:
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: "How many runners render in parallel"
+        default: "12"
+      out_name:
+        description: "Name of the finished file"
+        default: "video.mp4"
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.p.outputs.shards }}
+    steps:
+      - id: p
+        env:
+          SHARDS: ${{ inputs.shards }}
+        run: echo "shards=$(python3 -c 'import json,os;print(json.dumps(list(range(int(os.environ["SHARDS"])))))')" >> "$GITHUB_OUTPUT"
+
+  render:
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ inputs.shards }}
+        run: node render_shard.cjs "$SHARD" "$SHARDS" job out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: seg-${{ matrix.shard }}
+          path: out/*.mp4
+          if-no-files-found: ignore
+          retention-days: 1
+          compression-level: 0
+
+  join:
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: seg-*
+          path: segs
+          merge-multiple: true
+      - name: Join slices, add audio
+        env:
+          OUT_NAME: ${{ inputs.out_name }}
+        run: |
+          FF=$(node -p 'require("ffmpeg-static")')
+          TOTAL=$(node -p 'require("./job/timeline.json").total')
+          mkdir -p final
+          ls segs/seg-*.mp4 | sort | sed "s#^#file '$PWD/#; s#\$#'#" > list.txt
+          cat list.txt
+          "$FF" -v error -y -f concat -safe 0 -i list.txt -c copy silent.mp4
+          "$FF" -v error -y -i silent.mp4 -i job/mix.flac \
+            -filter_complex "[1:a]loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,aformat=channel_layouts=stereo[a]" \
+            -map 0:v -map "[a]" -t "$TOTAL" -c:v copy -c:a aac -b:a 192k -movflags +faststart "final/$OUT_NAME"
+          "$FF" -v error -y -ss 1.2 -i "final/$OUT_NAME" -frames:v 1 -q:v 2 final/cover.jpg
+          "$FF" -hide_banner -i "final/$OUT_NAME" 2>&1 | grep -E "Duration|Stream" || true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: video
+          path: final/
+          retention-days: 7
+          compression-level: 0
